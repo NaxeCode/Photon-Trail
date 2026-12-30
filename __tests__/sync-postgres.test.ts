@@ -1,6 +1,6 @@
 import * as auth from "@/lib/auth";
 import { POST as exchange } from "@/app/api/plaid/exchange/route";
-import { readFile } from "node:fs/promises";
+import { migrate } from "drizzle-orm/pglite/migrator";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
@@ -39,14 +39,14 @@ const providerRow = (row: BankEntry) => ({
   pending: false,
 });
 beforeAll(async () => {
-  await pg.exec(await readFile("drizzle/0000_tearful_redwing.sql", "utf8"));
+  await migrate(database, { migrationsFolder: "drizzle" });
 }, 20000);
 afterAll(() => pg.close());
 beforeEach(() => {
   requestPage.mockReset();
 });
 
-it("replays a failed paginated sync through the real SQL upserts, category query and checkpoint", async () => {
+it("discards an interrupted fetch and replays the full packet without losing category edits", async () => {
   const [user] = await database.insert(schema.users).values({ name: "Fixture operator" }).returning();
   const [item] = await database
     .insert(schema.plaidItems)
@@ -79,40 +79,29 @@ it("replays a failed paginated sync through the real SQL upserts, category query
     (await database.select().from(schema.plaidItems).where(eq(schema.plaidItems.id, item.id)))[0];
   requestPage.mockResolvedValueOnce(firstPage).mockRejectedValueOnce(new Error("fixture interruption"));
   await expect(syncPlaidItem(item)).rejects.toThrow("fixture interruption");
-  expect((await savedItem()).cursor).toBe("opening");
+  expect(await savedItem()).toMatchObject({ cursor: "opening", syncVersion: 0, lastSyncedAt: null });
   const itemRows = () => database.select().from(schema.transactions)
     .where(eq(schema.transactions.plaidItemId, item.id));
-  const afterFailure = await itemRows();
-  expect(afterFailure).toHaveLength(5);
-  const proof = afterFailure.find((row) => row.plaidId === "NL-103")!;
-  await updateManualCategory(user.id, proof.id, "Print production");
+  expect(await itemRows()).toEqual([]);
 
-  for (let replay = 0; replay < 2; replay++) {
-    requestPage.mockResolvedValueOnce(firstPage).mockResolvedValueOnce(lastPage);
-    // Re-deliver the same provider pages from the old checkpoint.
-    await syncPlaidItem(item);
-    expect((await savedItem()).cursor).toBe("closed");
-    const rows = await itemRows();
-    expect(rows).toHaveLength(6);
-    expect(new Set(rows.map((row) => row.plaidId)).size).toBe(6);
-    expect(rows.find((row) => row.id === proof.id)).toMatchObject({
-      amount: "54.70",
-      category: "Shopping",
-      manualCategory: "Print production",
-    });
-    expect(rows.find((row) => row.plaidId === "NL-105")?.status).toBe("removed");
-    const visible = await getPaginatedTransactions(user.id, {});
-    expect(visible.total).toBe(5);
-    const filtered = await getPaginatedTransactions(user.id, { category: "Print production" });
-    expect(filtered.items.map((row) => row.id)).toEqual([proof.id]);
-  }
+  requestPage.mockResolvedValueOnce(firstPage).mockResolvedValueOnce(lastPage);
+  await syncPlaidItem(item);
+  const proof = await savedTransaction("NL-103");
+  await updateManualCategory(user.id, proof.id, "Print production");
+  requestPage.mockResolvedValueOnce(firstPage).mockResolvedValueOnce(lastPage);
+  await syncPlaidItem(await savedItem());
+  expect(await savedItem()).toMatchObject({ cursor: "closed", syncVersion: 2 });
+  const rows = await itemRows();
+  expect(rows).toHaveLength(6);
+  expect(rows.find((row) => row.id === proof.id)).toMatchObject({
+    amount: "54.70", category: "Shopping", manualCategory: "Print production",
+  });
+  expect(rows.find((row) => row.plaidId === "NL-105")?.status).toBe("removed");
+  expect((await getPaginatedTransactions(user.id, {})).total).toBe(5);
+  const filtered = await getPaginatedTransactions(user.id, { category: "Print production" });
+  expect(filtered.items.map((row) => row.id)).toEqual([proof.id]);
   expect(requestPage.mock.calls.map(([input]) => input.cursor)).toEqual([
-    "opening",
-    "partial",
-    "opening",
-    "partial",
-    "opening",
-    "partial",
+    "opening", "partial", "opening", "partial", "closed", "partial",
   ]);
 }, 20000);
 
@@ -181,6 +170,67 @@ function queuePage(changes: Partial<Record<"added" | "modified" | "removed", obj
   });
 }
 
+async function reloadItem(id: string) {
+  const [item] = await database.select().from(schema.plaidItems).where(eq(schema.plaidItems.id, id));
+  return item;
+}
+
+it("rejects a slow writer after a simultaneous sync commits a newer packet", async () => {
+  const item = await linkedItem("race");
+  const bank = { ...providerRow(opening[0]), transaction_id: "race-charge" };
+  const { promise: delayed, resolve: release } = Promise.withResolvers<void>();
+  requestPage.mockImplementationOnce(async () => {
+    await delayed;
+    return { data: { added: [{ ...bank, amount: 1 }], modified: [], removed: [],
+      next_cursor: "obsolete", has_more: false } };
+  });
+  const stale = syncPlaidItem(item);
+  queuePage({ added: [bank] });
+  const winner = await syncPlaidItem(item);
+  release();
+  expect(winner).toMatchObject({ conflict: false, added: 1 });
+  expect(await stale).toMatchObject({ conflict: true, added: 0 });
+  expect(await reloadItem(item.id)).toMatchObject({ cursor: "closed", syncVersion: 1 });
+  expect((await savedTransaction("race-charge")).amount).toBe("186.40");
+  for (const staleItem of [{ ...item, cursor: "closed" }, { ...item, syncVersion: 1 }]) {
+    queuePage({ removed: [{ transaction_id: "race-charge" }] });
+    expect((await syncPlaidItem(staleItem)).conflict).toBe(true);
+  }
+  expect((await savedTransaction("race-charge")).status).toBe("posted");
+});
+
+const mutation = { response: { data: { error_code: "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION" } } };
+
+it("discards mutated pages and restarts from the original cursor", async () => {
+  const item = await linkedItem("mutation");
+  queuePage({});
+  await syncPlaidItem(item);
+  queuePage({ added: [{ ...providerRow(opening[0]), transaction_id: "discarded" }] }, true);
+  requestPage.mockRejectedValueOnce(mutation);
+  queuePage({ added: [{ ...providerRow(opening[0]), transaction_id: "kept" }] });
+  expect(await syncPlaidItem(await reloadItem(item.id))).toMatchObject({ added: 1, conflict: false });
+  expect(requestPage.mock.calls.map(([input]) => input.cursor)).toEqual([undefined, "closed", "partial", "closed"]);
+  expect(await savedTransaction("discarded")).toBeUndefined();
+  expect((await savedTransaction("kept")).status).toBe("posted");
+});
+
+it("stops after three mutated attempts without checkpointing", async () => {
+  const item = await linkedItem("persistent-mutation");
+  requestPage.mockRejectedValue(mutation);
+  await expect(syncPlaidItem(item)).rejects.toBe(mutation);
+  expect(requestPage).toHaveBeenCalledTimes(3);
+  expect(await reloadItem(item.id)).toMatchObject({ cursor: null, syncVersion: 0, lastSyncedAt: null });
+});
+
+it("rolls back earlier writes if a later page fails a database constraint", async () => {
+  const item = await linkedItem("rollback");
+  queuePage({ added: [{ ...providerRow(opening[0]), transaction_id: "rolled-back" }] }, true);
+  queuePage({ added: [{ ...providerRow(opening[0]), transaction_id: "overflow", amount: 1e14 }] });
+  await expect(syncPlaidItem(item)).rejects.toMatchObject({ code: "22003" });
+  expect(await savedTransaction("rolled-back")).toBeUndefined();
+  expect(await reloadItem(item.id)).toMatchObject({ cursor: null, syncVersion: 0, lastSyncedAt: null });
+});
+
 async function savedTransaction(id: string) {
   const [row] = await database.select().from(schema.transactions).where(eq(schema.transactions.plaidId, id));
   return row;
@@ -204,7 +254,7 @@ it.each(["removed before added", "added before removed"])(
     async function deliver() {
       queuePage(pages[0], true);
       queuePage(pages[1]);
-      await syncPlaidItem(item);
+      await syncPlaidItem(await reloadItem(item.id));
       return savedTransaction(postedId);
     }
 

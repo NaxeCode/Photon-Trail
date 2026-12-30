@@ -1,18 +1,23 @@
 import {
+  bigint,
   boolean,
+  date,
   doublePrecision,
+  foreignKey,
   integer,
   index,
   jsonb,
   numeric,
+  pgEnum,
   pgTable,
   primaryKey,
   text,
   timestamp,
   uuid,
+  unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 
 export const users = pgTable("users", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -83,6 +88,7 @@ export const plaidItems = pgTable("plaidItems", {
   status: text("status").default("active").notNull(),
   mask: text("mask"),
   cursor: text("cursor"),
+  syncVersion: integer("syncVersion").default(0).notNull(),
   lastSyncedAt: timestamp("lastSyncedAt", { withTimezone: true }),
   createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updatedAt", { withTimezone: true })
@@ -90,7 +96,7 @@ export const plaidItems = pgTable("plaidItems", {
     .$onUpdate(() => new Date())
     .notNull(),
 }, (table) => ({
-  userIdx: index("plaidItems_user_idx").on(table.userId),
+  owner: unique("plaidItems_owner").on(table.userId, table.id),
 }));
 
 export const transactions = pgTable("transactions", {
@@ -102,6 +108,7 @@ export const transactions = pgTable("transactions", {
     onDelete: "set null",
   }),
   plaidId: text("plaidId"),
+  accountId: text("accountId"),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
   currency: text("currency").default("USD").notNull(),
   name: text("name"),
@@ -122,8 +129,88 @@ export const transactions = pgTable("transactions", {
     .notNull(),
 }, (table) => ({
   plaidIdKey: uniqueIndex("transactions_plaidId_key").on(table.plaidId),
+  owner: unique("transactions_owner").on(table.userId, table.id),
   userPostedIdx: index("transactions_user_posted_idx").on(table.userId, table.postedAt),
   userCategoryIdx: index("transactions_user_category_idx").on(table.userId, table.category),
+}));
+
+export const receipts = pgTable("receipts", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: uuid("userId").notNull().references(() => users.id),
+  plaidItemId: text("plaidItemId"),
+  accountId: text("accountId"),
+  sourceImportFingerprint: text("sourceImportFingerprint").notNull(),
+  sourceRowNumber: integer("sourceRowNumber").notNull(),
+  merchant: text("merchant").notNull(),
+  occurredOn: date("occurredOn").notNull(),
+  amountCents: bigint("amountCents", { mode: "number" }).notNull(),
+  currency: text("currency").notNull(),
+  memo: text("memo"),
+  referenceCode: text("referenceCode").notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  owner: unique("receipts_owner").on(t.userId, t.id),
+  source: unique("receipts_source_row").on(t.userId, t.sourceImportFingerprint, t.sourceRowNumber),
+  item: foreignKey({
+    name: "receipts_owned_item", columns: [t.userId, t.plaidItemId],
+    foreignColumns: [plaidItems.userId, plaidItems.id],
+  }),
+}));
+
+export const matchStatus = pgEnum("match_status", ["confirmed", "needs_review", "unmatched"]);
+
+export const matches = pgTable("matches", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: uuid("userId").notNull(),
+  receiptId: uuid("receiptId").notNull(),
+  transactionId: uuid("transactionId"),
+  status: matchStatus("status").notNull(),
+  reason: text("reason").notNull(),
+  reopenReason: text("reopenReason"),
+  version: integer("version").default(1).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().notNull().$onUpdate(() => new Date()),
+}, (t) => ({
+  owner: unique("matches_owner").on(t.userId, t.id, t.receiptId),
+  receipt: foreignKey({
+    name: "matches_owned_receipt", columns: [t.userId, t.receiptId],
+    foreignColumns: [receipts.userId, receipts.id],
+  }),
+  transaction: foreignKey({
+    name: "matches_owned_transaction", columns: [t.userId, t.transactionId],
+    foreignColumns: [transactions.userId, transactions.id],
+  }),
+  activeReceipt: uniqueIndex("matches_active_receipt").on(t.receiptId)
+    .where(sql`status in ('confirmed', 'needs_review')`),
+  activeTransaction: uniqueIndex("matches_active_transaction").on(t.transactionId)
+    .where(sql`status in ('confirmed', 'needs_review')`),
+}));
+
+export const matchEvents = pgTable("match_events", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: uuid("userId").notNull(),
+  matchId: uuid("matchId").notNull(),
+  receiptId: uuid("receiptId").notNull(),
+  transactionId: uuid("transactionId"),
+  version: integer("version").notNull(),
+  eventType: text("eventType").notNull(),
+  actor: text("actor").notNull(),
+  previousStatus: matchStatus("previousStatus"),
+  newStatus: matchStatus("newStatus").notNull(),
+  reason: text("reason").notNull(),
+  metadataJson: jsonb("metadataJson").$type<{ amountCents: number; currency: string; day: string }>(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  revision: unique("match_events_revision").on(t.matchId, t.version),
+  timeline: index("match_events_timeline").on(t.userId, t.createdAt),
+  match: foreignKey({
+    name: "match_events_owned_match", columns: [t.userId, t.matchId, t.receiptId],
+    foreignColumns: [matches.userId, matches.id, matches.receiptId],
+  }),
+  transaction: foreignKey({
+    name: "match_events_owned_transaction", columns: [t.userId, t.transactionId],
+    foreignColumns: [transactions.userId, transactions.id],
+  }),
 }));
 
 export const aiCategorySuggestions = pgTable("aiCategorySuggestions", {
