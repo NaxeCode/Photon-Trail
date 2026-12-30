@@ -1,0 +1,1 @@
+ALTER TABLE "plaidItems" ADD COLUMN "syncVersion" integer DEFAULT 0 NOT NULL;

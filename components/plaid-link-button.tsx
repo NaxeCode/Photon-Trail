@@ -43,7 +43,8 @@ export function PlaidLinkButton() {
         if (syncRes.ok) {
           const added = summary?.added ?? 0;
           const modified = summary?.modified ?? 0;
-          toast.success(`Synced ${added} new and ${modified} updated transactions`);
+          if (summary.conflicts) toast.info("Another sync finished first. Refresh to see the latest transactions.");
+          else toast.success(`Synced ${added} new and ${modified} updated transactions`);
         } else {
           toast.message("Linked. Sync will run shortly.");
         }
