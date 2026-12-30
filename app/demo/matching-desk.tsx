@@ -34,7 +34,9 @@ export function LedgerMatches({
   const active = state.entries.filter((row) => !row.removed);
   const ranked = rank(line, active);
   const status = assess(ranked);
-  const stored = state.decisions[selected];
+  const decision = state.decisions[selected];
+  const stored = decision?.status === "unmatched" ? null : decision?.transactionId;
+  const review = decision?.status === "needs_review";
   const count = Object.keys(state.decisions).length;
   return (
     <>
@@ -70,10 +72,9 @@ export function LedgerMatches({
         <Info size={15} />
         <span>{line.memo}</span>
       </p>
-      {stored && !active.some((row) => row.id === stored) && (
+      {review && (
         <p className="pt-alert">
-          Your saved match {stored} was removed from the feed. Review it and choose a replacement or leave
-          it unmatched.
+          Needs review: {stored}. {decision.reopenReason} Leave this line unmatched to release the claim.
         </p>
       )}
       <div className="pt-section-title pt-match-title">
@@ -88,9 +89,9 @@ export function LedgerMatches({
             : "Review the date, amount and merchant before confirming a match."}
       </p>
       <div className="pt-candidates">
-        {ranked.slice(0, 2).map(({ row, score, text, centsApart, daysApart }) => {
+        {ranked.map(({ row, score, text, centsApart, daysApart }) => {
           const claimed = Object.entries(state.decisions).some(
-            ([ref, id]) => ref !== selected && id === row.id,
+            ([ref, m]) => ref !== selected && m.status !== "unmatched" && m.transactionId === row.id,
           );
           return (
             <div className="pt-candidate" key={row.id}>
@@ -113,15 +114,17 @@ export function LedgerMatches({
               </p>
               <button
                 className="pt-secondary"
-                disabled={stored === row.id || claimed}
+                disabled={claimed || Boolean(stored && (!review || stored !== row.id))}
                 onClick={() => save(row.id)}
               >
-                {stored === row.id ? (
+                {stored === row.id && !review ? (
                   <>
                     <Check size={14} /> Confirmed {row.id}
                   </>
                 ) : claimed ? (
                   "Claimed by another line"
+                ) : stored && stored !== row.id ? (
+                  "Release current match first"
                 ) : (
                   `Confirm ${row.id}`
                 )}

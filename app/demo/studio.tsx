@@ -37,7 +37,7 @@ import {
 import { dayLabel, dollars } from "@/lib/reconciliation/format";
 import { LedgerMatches, MatchingEvaluation } from "./matching-desk";
 
-export const storageKey = "photon-trail.studio.v1";
+const storageKey = "photon-trail.studio.v2";
 const tabs = [
   { title: "Ledger", icon: BookOpen },
   { title: "Match review", icon: GitCompareArrows },
@@ -123,8 +123,7 @@ function Statement({
         {lastImport && !state.interrupted && <p className="pt-import-result">{lastImport}</p>}
         {state.interrupted && (
           <p className="pt-alert">
-            Two writes landed before the interruption. Retry this packet to record its removal and advance
-            the checkpoint.
+            The import stopped before anything was saved. Retry to apply all three changes together.
           </p>
         )}
       </div>

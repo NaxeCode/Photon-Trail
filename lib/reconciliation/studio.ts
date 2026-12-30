@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { lines, opening, packet, reviewCategories, type BankEntry, type ReviewCategory } from "./fixture";
 import { pageWrites } from "./page";
+import { decideMatch, reviewBankChange } from "./rules";
 
 const baseCursor = "OCT-017";
 const nextCursor = "OCT-018";
@@ -14,11 +15,15 @@ const entrySchema = z.object({
   removed: z.boolean(),
 });
 const snapshotSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(2),
   cursor: z.enum([baseCursor, nextCursor]),
   interrupted: z.boolean(),
   entries: z.array(entrySchema),
-  decisions: z.record(z.string(), z.string().nullable()),
+  decisions: z.record(z.string(), z.object({
+    transactionId: z.string().nullable(),
+    status: z.enum(["confirmed", "needs_review", "unmatched"]),
+    reopenReason: z.string().nullable(),
+  })),
 });
 export type Studio = z.infer<typeof snapshotSchema>;
 export type Entry = Studio["entries"][number];
@@ -27,18 +32,17 @@ function entry(bank: BankEntry): Entry {
   return { ...bank, removed: false, manualCategory: null };
 }
 export function initialStudio(): Studio {
-  return { version: 1, cursor: baseCursor, interrupted: false, entries: opening.map(entry), decisions: {} };
+  return { version: 2, cursor: baseCursor, interrupted: false, entries: opening.map(entry), decisions: {} };
 }
 
 export function runImport(state: Studio, interrupt = false) {
+  if (interrupt && state.cursor === baseCursor) {
+    return { state: { ...state, interrupted: true }, changed: 0 };
+  }
   const rows = new Map(state.entries.map((row) => [row.id, row]));
   let changed = 0;
   for (const write of pageWrites(packet)) {
     if (write.kind === "removed") {
-      // Model a process stopping after durable upserts and before removal/checkpoint.
-      if (interrupt && state.cursor === baseCursor) {
-        return { state: { ...state, entries: [...rows.values()], interrupted: true }, changed };
-      }
       for (const id of write.ids) {
         const old = rows.get(id);
         if (old && !old.removed) {
@@ -63,9 +67,21 @@ export function runImport(state: Studio, interrupt = false) {
       }
     }
   }
+  const decisions = { ...state.decisions };
+  for (const [ref, current] of Object.entries(decisions)) {
+    if (current.status !== "confirmed") continue;
+    const before = state.entries.find((r) => r.id === current.transactionId)!;
+    const after = rows.get(before.id)!;
+    const reopened = reviewBankChange(current,
+      { amountCents: before.cents, day: before.day, currency: "USD" },
+      { amountCents: after.cents, day: after.day, currency: "USD", removed: after.removed },
+    );
+    if (reopened) decisions[ref] = reopened;
+  }
   return {
     state: {
       ...state,
+      decisions,
       cursor: nextCursor,
       interrupted: false,
       entries: [...rows.values()],
@@ -85,14 +101,11 @@ export function setCategory(state: Studio, id: string, value: ReviewCategory): S
 
 export function decide(state: Studio, ref: string, id: string | null): Studio {
   if (!lines.some((line) => line.ref === ref)) return state;
-  if (id !== null && !state.entries.some((row) => row.id === id && !row.removed)) return state;
-  // Prevent a second statement line from claiming an entry already confirmed here.
-  if (
-    id !== null &&
-    Object.entries(state.decisions).some(([key, existing]) => key !== ref && existing === id)
-  )
-    return state;
-  return { ...state, decisions: { ...state.decisions, [ref]: id } };
+  const bank = state.entries.find((row) => row.id === id);
+  const claimed = Object.entries(state.decisions).some(([key, m]) =>
+    key !== ref && m.status !== "unmatched" && m.transactionId === id);
+  const next = decideMatch(state.decisions[ref], id, bank, claimed);
+  return next ? { ...state, decisions: { ...state.decisions, [ref]: next } } : state;
 }
 
 // Recover only states that can be produced by this version of the fictional packet.
@@ -120,12 +133,16 @@ export function restore(raw: string | null): Studio {
         return initialStudio();
     }
     if (state.interrupted !== reference.interrupted) return initialStudio();
-    const ids = new Set(state.entries.map((row) => row.id));
     const refs = new Set(lines.map((line) => line.ref));
     const claimed = new Set<string>();
-    for (const [ref, id] of Object.entries(state.decisions)) {
-      if (!refs.has(ref) || (id !== null && (!ids.has(id) || claimed.has(id)))) return initialStudio();
-      if (id !== null) claimed.add(id);
+    for (const [ref, decision] of Object.entries(state.decisions)) {
+      const { transactionId: id, status, reopenReason } = decision;
+      const bank = state.entries.find((row) => row.id === id);
+      if (!refs.has(ref) || (id !== null && !bank)) return initialStudio();
+      if ((status === "needs_review") !== Boolean(reopenReason)) return initialStudio();
+      if (status === "unmatched") continue;
+      if (!id || !bank || claimed.has(id) || (status === "confirmed" && bank.removed)) return initialStudio();
+      claimed.add(id);
     }
     return state;
   } catch {
