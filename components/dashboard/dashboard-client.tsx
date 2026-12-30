@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import useSWR from "swr";
 import { toast } from "sonner";
 import type { CurrencySummary } from "@/lib/data";
@@ -174,7 +175,8 @@ export function DashboardClient({
 
       const added = data?.added ?? 0;
       const modified = data?.modified ?? 0;
-      toast.success(`Synced ${added} new and ${modified} updated`);
+      if (data.conflicts) toast.info("Another sync finished first. Showing the latest transactions.");
+      else toast.success(`Synced ${added} new and ${modified} updated`);
       await mutateTransactions();
       await mutateDashboard();
     } catch (error) {
@@ -198,6 +200,9 @@ export function DashboardClient({
           </p>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
+          <Link className="self-center px-2 py-2 text-sm font-medium text-brand-300 hover:underline" href="/reconciliation">
+            Reconciliation
+          </Link>
           <PlaidLinkButton />
           <Button
             variant="secondary"
