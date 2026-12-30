@@ -1,16 +1,15 @@
 import { POST } from "@/app/api/plaid/webhook/route";
+import { POST as createLinkToken } from "@/app/api/plaid/create-link-token/route";
 import { syncPlaidItemById } from "@/lib/plaid-sync";
 import { plaidClient } from "@/lib/plaid";
-import {
-  PlaidWebhookVerifier,
-  verifyPlaidWebhookSecret,
-} from "@/lib/plaid-webhook-verify";
+import { PlaidWebhookVerifier } from "@/lib/plaid-webhook-verify";
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import type { JWKPublicKey } from "plaid";
 
 vi.mock("@/lib/plaid-sync", () => ({ syncPlaidItemById: vi.fn() }));
+vi.mock("@/lib/auth", () => ({ getServerAuthSession: async () => ({ user: { id: "user" } }) }));
 vi.mock("@/lib/plaid", () => ({
-  plaidClient: { webhookVerificationKeyGet: vi.fn() },
+  plaidClient: { webhookVerificationKeyGet: vi.fn(), linkTokenCreate: vi.fn() },
 }));
 
 const NOW = 1_700_000_000;
@@ -162,17 +161,51 @@ describe("PlaidWebhookVerifier", () => {
   });
 });
 
-describe("verifyPlaidWebhookSecret", () => {
-  it("accepts only the exact nonempty configured secret", () => {
-    expect(verifyPlaidWebhookSecret("configured", "configured")).toBe(true);
-    expect(verifyPlaidWebhookSecret("configured", "wrong")).toBe(false);
-    expect(verifyPlaidWebhookSecret("", "")).toBe(false);
-    expect(verifyPlaidWebhookSecret("  ", "  ")).toBe(false);
-    expect(verifyPlaidWebhookSecret("configured", null)).toBe(false);
+it("registers the configured webhook URL without appending a secret", async () => {
+  const webhook = "https://example.org/api/plaid/webhook?source=bank";
+  vi.stubEnv("PLAID_WEBHOOK_URL", webhook);
+  vi.stubEnv("PLAID_WEBHOOK_SECRET", "configured");
+  vi.stubEnv("PLAID_CLIENT_ID", "client");
+  vi.stubEnv("PLAID_SECRET", "fixture");
+  vi.mocked(plaidClient.linkTokenCreate, { partial: true }).mockResolvedValue({
+    data: { link_token: "token", expiration: "2030-01-01", request_id: "local" },
   });
+  expect((await createLinkToken()).status).toBe(200);
+  expect(plaidClient.linkTokenCreate).toHaveBeenCalledWith(expect.objectContaining({ webhook }));
 });
 
 describe("POST /api/plaid/webhook", () => {
+  const sync = vi.mocked(syncPlaidItemById);
+  const summary = { itemId: "fixture-item", added: 1, modified: 0, removed: 0, conflict: false };
+  const conflict = { ...summary, added: 0, conflict: true };
+
+  beforeEach(() => {
+    sync.mockReset().mockResolvedValue(summary);
+  });
+
+  async function signedRequest(kid: string, body = JSON.stringify({ item_id: summary.itemId })) {
+    const { privateKey, key } = makeKey(kid);
+    mockKeyFetch(key);
+    const token = await signToken(body, privateKey, { header: { kid } });
+    return request(body, { headers: { "Plaid-Verification": token } });
+  }
+
+  it("returns 503 for redelivery after three sync conflicts", async () => {
+    sync.mockResolvedValue(conflict);
+    const response = await POST(await signedRequest("persistent"));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ ok: false, error: "Sync conflict, retry later" });
+    expect(sync).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries a transient conflict and returns the committed summary", async () => {
+    sync.mockResolvedValueOnce(conflict);
+    const response = await POST(await signedRequest("transient"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, summary });
+    expect(sync).toHaveBeenNthCalledWith(2, summary.itemId);
+  });
+
   function request(rawBody: string, init: RequestInit = {}) {
     return new Request("http://localhost/api/plaid/webhook", {
       method: "POST",
@@ -197,34 +230,26 @@ describe("POST /api/plaid/webhook", () => {
     expect(syncPlaidItemById).toHaveBeenCalledWith("fixture-item");
   });
 
-  it("syncs on a valid configured secret without a signature", async () => {
-    vi.stubEnv("PLAID_WEBHOOK_SECRET", "configured");
-    const response = await POST(
-      new Request("http://localhost/api/plaid/webhook?secret=configured", {
-        method: "POST",
-        body: JSON.stringify({ item_id: "fixture-item" }),
-      }),
-    );
-    expect(response.status).toBe(200);
-    expect(syncPlaidItemById).toHaveBeenCalledWith("fixture-item");
+  it.each([
+    ["replace-me", undefined],
+    ["configured", undefined],
+    ["configured", "invalid"],
+  ])("rejects a matching query secret without a valid signature (case %#)", async (secret, token) => {
+    vi.stubEnv("PLAID_WEBHOOK_SECRET", secret);
+    const response = await POST(new Request(`http://localhost/api/plaid/webhook?secret=${secret}`, {
+      method: "POST",
+      headers: token ? { "Plaid-Verification": token } : {},
+      body: JSON.stringify({ item_id: "fixture-item" }),
+    }));
+    expect(response.status).toBe(401);
+    expect(sync).not.toHaveBeenCalled();
   });
 
-  it("returns 503 when neither a valid signature nor a configured secret is available", async () => {
+  it("rejects unsigned requests without a query string", async () => {
     const response = await POST(request(JSON.stringify({ item_id: "x" })));
-    expect(response.status).toBe(503);
-    expect(syncPlaidItemById).not.toHaveBeenCalled();
+    expect(response.status).toBe(401);
+    expect(sync).not.toHaveBeenCalled();
   });
-
-  it.each([["", ""], ["   ", "   "], ["configured", ""], ["configured", "wrong"]])(
-    "rejects a blank or incorrect secret without a signature (case %#)", async (configured, supplied) => {
-      vi.stubEnv("PLAID_WEBHOOK_SECRET", configured);
-      const response = await POST(new Request(`http://localhost/api/plaid/webhook?secret=${encodeURIComponent(supplied)}`, {
-        method: "POST", body: JSON.stringify({ item_id: "fixture-item" }),
-      }));
-      expect([401, 503]).toContain(response.status);
-      expect(syncPlaidItemById).not.toHaveBeenCalled();
-    },
-  );
 
   it("returns 401 for a bad signature and no secret", async () => {
     vi.stubEnv("PLAID_WEBHOOK_SECRET", "");
@@ -251,20 +276,9 @@ describe("POST /api/plaid/webhook", () => {
   });
 
   it("returns 400 for an authenticated request with malformed JSON or missing item_id", async () => {
-    vi.stubEnv("PLAID_WEBHOOK_SECRET", "configured");
-    const bad = await POST(
-      new Request("http://localhost/api/plaid/webhook?secret=configured", {
-        method: "POST",
-        body: "{not json",
-      }),
-    );
+    const bad = await POST(await signedRequest("malformed", "{not json"));
     expect(bad.status).toBe(400);
-    const missing = await POST(
-      new Request("http://localhost/api/plaid/webhook?secret=configured", {
-        method: "POST",
-        body: JSON.stringify({}),
-      }),
-    );
+    const missing = await POST(await signedRequest("missing", "{}"));
     expect(missing.status).toBe(400);
     expect(syncPlaidItemById).not.toHaveBeenCalled();
   });

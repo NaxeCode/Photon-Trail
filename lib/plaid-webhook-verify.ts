@@ -62,8 +62,3 @@ export class PlaidWebhookVerifier {
     return publicKey;
   }
 }
-
-export function verifyPlaidWebhookSecret(expected: string | undefined, provided: string | null) {
-  if (!expected?.trim() || !provided) return false;
-  return timingSafeEqual(createHash("sha256").update(expected).digest(), createHash("sha256").update(provided).digest());
-}

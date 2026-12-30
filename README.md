@@ -19,7 +19,7 @@ Copy `.env.example` to `.env.local` and configure Google sign in, NextAuth, Plai
 
 Plaid sync fetches every page before opening a transaction. If the feed changes during pagination, sync discards those pages and restarts from the original cursor, with three attempts in total. It locks the bank connection and checks its version and cursor. A stale writer saves nothing. Bank entries, reopened matches, audit events and the new checkpoint commit together. Removed entries stay on file. A posted charge inherits the manual category of its linked pending charge unless the posted charge already has an override.
 
-The webhook accepts an ES256 signature from `Plaid-Verification` or a matching configured `PLAID_WEBHOOK_SECRET` in the `secret` query parameter. Signature verification uses the Plaid public key, a five minute age limit and the SHA256 digest of the original body. Requests without valid authentication cannot start a sync.
+The webhook requires an ES256 token in `Plaid-Verification`. It checks the signature against Plaid's public key, rejects tokens older than five minutes and verifies the SHA256 digest of the original body. Leave `PLAID_WEBHOOK_SECRET` blank. Remove any `secret` parameter from previously registered webhook URLs. If three sync attempts conflict, the webhook returns HTTP 503 so Plaid can retry.
 
 ## Reconcile receipts
 
