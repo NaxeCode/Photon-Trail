@@ -6,13 +6,13 @@ import { decide, initialStudio, restore, runImport, setCategory } from "@/lib/re
 const completed = runImport(initialStudio()).state;
 const active = completed.entries.filter((r) => !r.removed);
 
-it("retries from partial writes and commits the cursor only after the removal", () => {
+it("discards interrupted imports and commits the complete packet on retry", () => {
   const partial = runImport(initialStudio(), true);
-  expect(partial.changed).toBe(2);
+  expect(partial.changed).toBe(0);
   expect(partial.state.cursor).toBe("OCT-017");
-  expect(partial.state.entries.filter((x) => !x.removed)).toHaveLength(6);
+  expect(partial.state.entries).toEqual(initialStudio().entries);
   const retry = runImport(restore(JSON.stringify(partial.state)));
-  expect(retry.changed).toBe(1);
+  expect(retry.changed).toBe(3);
   expect(retry.state).toEqual(completed);
   expect(retry.state.cursor).toBe("OCT-018");
   expect(active).toHaveLength(5);
@@ -22,12 +22,12 @@ it("retries from partial writes and commits the cursor only after the removal", 
 
 it("retains the reviewer's category, raw source and second-ranked choice on replay and refresh", () => {
   let state = setCategory(initialStudio(), "NL-103", "Print production");
-  state = decide(runImport(state, true).state, "ST-301", "NL-103");
+  state = decide(runImport(state).state, "ST-301", "NL-103");
   const final = runImport(restore(JSON.stringify(state))).state;
   const row = final.entries.find((r) => r.id === "NL-103")!;
   expect(row).toMatchObject({ cents: 5470, manualCategory: "Print production", category: "Shopping" });
   expect(effectiveCategory({ ...row, aiCategory: null })).toBe("Print production");
-  expect(runImport(final).state.decisions["ST-301"]).toBe("NL-103");
+  expect(runImport(final).state.decisions["ST-301"]).toMatchObject({ transactionId: "NL-103", status: "confirmed" });
 });
 
 it("prevents duplicate, unknown and withdrawn matches and allows an explicit abstention", () => {
@@ -35,7 +35,24 @@ it("prevents duplicate, unknown and withdrawn matches and allows an explicit abs
   expect(decide(reviewed, "ST-302", "NL-103")).toBe(reviewed);
   expect(decide(reviewed, "ST-302", "NL-105")).toBe(reviewed);
   expect(decide(reviewed, "ST-999", "NL-104")).toBe(reviewed);
-  expect(decide(reviewed, "ST-301", null).decisions).toEqual({ "ST-301": null });
+  expect(decide(reviewed, "ST-301", "NL-104")).toBe(reviewed);
+  const released = decide(reviewed, "ST-301", null);
+  expect(released.decisions["ST-301"].status).toBe("unmatched");
+  expect(decide(released, "ST-302", "NL-103").decisions["ST-302"].status).toBe("confirmed");
+});
+
+it("keeps both claims in review through refresh until the reviewer releases or confirms them", () => {
+  const confirmed = decide(decide(initialStudio(), "ST-301", "NL-103"), "ST-302", "NL-105");
+  const edited = setCategory(confirmed, "NL-103", "Print production");
+  expect(edited.decisions["ST-301"].status).toBe("confirmed");
+  const applied = runImport(edited).state;
+  const refreshed = restore(JSON.stringify(applied));
+  expect(refreshed.decisions["ST-301"]).toMatchObject({ status: "needs_review", reopenReason: expect.stringContaining("amount") });
+  expect(refreshed.decisions["ST-302"]).toMatchObject({ status: "needs_review", reopenReason: expect.stringContaining("withdrew") });
+  expect(decide(refreshed, "ST-303", "NL-103")).toBe(refreshed);
+  expect(decide(refreshed, "ST-302", "NL-105")).toBe(refreshed);
+  const reconfirmed = decide(refreshed, "ST-301", "NL-103");
+  expect(runImport(reconfirmed).state.decisions["ST-301"].status).toBe("confirmed");
 });
 
 it("recovers the sample from malformed, obsolete or inconsistent session data", () => {
