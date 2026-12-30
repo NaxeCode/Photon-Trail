@@ -17,12 +17,6 @@ export async function POST() {
   }
 
   try {
-    const webhookBase = process.env.PLAID_WEBHOOK_URL;
-    const webhookSecret = process.env.PLAID_WEBHOOK_SECRET;
-    const webhook =
-      webhookBase &&
-      `${webhookBase}${webhookSecret ? `${webhookBase.includes("?") ? "&" : "?"}secret=${webhookSecret}` : ""}`;
-
     const response = await plaidClient.linkTokenCreate({
       user: { client_user_id: session.user.id },
       client_name: "Photon Trail",
@@ -30,7 +24,7 @@ export async function POST() {
       language: "en",
       country_codes: [CountryCode.Us],
       redirect_uri: process.env.PLAID_REDIRECT_URI ?? undefined,
-      webhook: webhook ?? undefined,
+      webhook: process.env.PLAID_WEBHOOK_URL || undefined,
     });
 
     return NextResponse.json({ link_token: response.data.link_token });
