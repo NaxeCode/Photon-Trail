@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
 import { toast } from "sonner";
+import type { CurrencySummary } from "@/lib/data";
 import { SummaryCards } from "./summary-cards";
 import { CategoryBreakdown } from "./category-breakdown";
 import { Timeline } from "./timeline";
@@ -15,9 +16,7 @@ import { Button, Card, CardContent } from "@stargazers-stella/cosmic-ui";
 type DashboardClientProps = {
   initialDashboard: {
     recent: TransactionRow[];
-    categories: Array<{ category: string; total: number; count: number }>;
-    totalSpend: number;
-    timeline: Record<string, number>;
+    currencies: CurrencySummary[];
   };
   initialTransactions: {
     items: TransactionRow[];
@@ -74,12 +73,10 @@ export function DashboardClient({
     () =>
       Array.from(
         new Set(
-          (dashboardData?.categories ?? [])
-            .map((c) => c.category)
-            .filter((c): c is string => Boolean(c)),
+          dashboardData?.currencies?.flatMap((group) => group.categories.map((c) => c.category)),
         ),
       ),
-    [dashboardData?.categories],
+    [dashboardData?.currencies],
   );
 
   const showEmptyState =
@@ -213,12 +210,6 @@ export function DashboardClient({
         </div>
       </div>
 
-      <SummaryCards
-        totalSpend={dashboardData?.totalSpend ?? 0}
-        timeframe="last period"
-        categories={dashboardData?.categories ?? []}
-      />
-
       <Filters
         categories={categories}
         initialState={filters}
@@ -232,10 +223,19 @@ export function DashboardClient({
         }}
       />
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <CategoryBreakdown categories={dashboardData?.categories ?? []} />
-        <Timeline timeline={dashboardData?.timeline ?? {}} />
-      </div>
+      {dashboardData?.currencies?.map((group) => (
+        <section key={group.isoCurrencyCode} className="space-y-4">
+          <h2 className="text-lg font-semibold">{group.isoCurrencyCode} · Posted transactions</h2>
+          <SummaryCards {...group} />
+          <div className="grid gap-4 lg:grid-cols-2">
+            <CategoryBreakdown categories={group.categories} currency={group.isoCurrencyCode} />
+            <Timeline timeline={group.timeline} currency={group.isoCurrencyCode} />
+          </div>
+        </section>
+      ))}
+      {!showEmptyState && dashboardData?.currencies?.length === 0 && (
+        <p>No posted transactions match these filters.</p>
+      )}
 
       {showEmptyState ? (
         <EmptyState onSync={handleSyncPlaid} onAi={handleRefreshAi} />

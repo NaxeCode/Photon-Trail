@@ -2,10 +2,12 @@ import { syncPlaidItemById } from "@/lib/plaid-sync";
 import { NextResponse } from "next/server";
 
 export async function POST(request: Request) {
-  const url = new URL(request.url);
-  const secret = url.searchParams.get("secret");
+  const expected = process.env.PLAID_WEBHOOK_SECRET;
+  if (!expected?.trim()) {
+    return NextResponse.json({ error: "Webhook unavailable" }, { status: 503 });
+  }
 
-  if (process.env.PLAID_WEBHOOK_SECRET && secret !== process.env.PLAID_WEBHOOK_SECRET) {
+  if (new URL(request.url).searchParams.get("secret") !== expected) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

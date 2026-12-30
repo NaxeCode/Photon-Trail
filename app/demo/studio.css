@@ -720,11 +720,22 @@
 .pt-match-title {
   margin-bottom: 4px;
 }
+.pt-candidates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 10px;
+  margin: 10px 0;
+}
 .pt-candidate {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 10px 12px;
-  margin: 10px 0;
+  display: flex;
+  flex-direction: column;
+}
+.pt-candidate button {
+  align-self: start;
+  margin-top: auto;
 }
 .pt-candidate-head strong {
   font-size: 14px;
@@ -820,6 +831,7 @@
     display: none;
   }
   .pt-wordmark {
+    white-space: nowrap;
     font-size: 19px;
   }
   .pt-mark {
