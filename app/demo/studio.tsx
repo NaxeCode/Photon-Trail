@@ -278,27 +278,37 @@ function Category({ row, save }: { row: Entry; save: (id: string, value: ReviewC
   );
 }
 
-export function ReconciliationStudio() {
-  const [state, setState] = useState<Studio>(initialStudio);
+export function ReconciliationStudio({ review }: { review?: string }) {
+  const openReview = review === "CP-276";
+  const [state, setState] = useState<Studio>(() =>
+    openReview ? runImport(initialStudio()).state : initialStudio(),
+  );
   const [ready, setReady] = useState(false);
   const [storage, setStorage] = useState(true);
-  const [tab, setTab] = useState<Tab>("Ledger");
+  const [tab, setTab] = useState<Tab>(openReview ? "Match review" : "Ledger");
   const [selected, select] = useState("NL-103");
   const [ref, setRef] = useState(lines[0].ref);
   const [lastImport, recordImport] = useState("");
   const [message, announce] = useState("");
   useEffect(() => {
     try {
-      setState(restore(sessionStorage.getItem(storageKey)));
+      const saved = sessionStorage.getItem(storageKey);
+      if (!openReview) setState(restore(saved));
     } catch {
       setStorage(false);
     }
     setReady(true);
-  }, []);
+  }, [openReview]);
   function commit(next: Studio, note: string) {
     setState(next);
     try {
       sessionStorage.setItem(storageKey, JSON.stringify(next));
+      // After an edit, refresh should restore the decision instead of restarting the review.
+      if (openReview) {
+        const url = new URL(location.href);
+        url.searchParams.delete("review");
+        history.replaceState(history.state, "", url);
+      }
     } catch {
       setStorage(false);
     }
@@ -341,7 +351,7 @@ export function ReconciliationStudio() {
           <span className="pt-product">Reconciliation studio</span>
           <span className="pt-sample">
             <span />
-            Fictional workspace
+            {storage ? "Sample data, saved in this tab" : "Sample data, changes last until refresh"}
           </span>
         </div>
       </header>
@@ -352,7 +362,7 @@ export function ReconciliationStudio() {
         <div className="pt-heading">
           <div>
             <h1>October reconciliation</h1>
-            <p>Reconcile the bank feed and review statement matches for the studio’s month-end close.</p>
+            <p>Compare sample receipts with the ledger. Your matches stay in this tab.</p>
           </div>
           <button className="pt-reset" disabled={!ready} onClick={reset}>
             <RotateCcw size={14} /> Reset sample

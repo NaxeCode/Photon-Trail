@@ -43,47 +43,59 @@ function buildWhere(userId: string, filters: TransactionFilters) {
   );
 }
 
+export type CurrencySummary = {
+  isoCurrencyCode: string;
+  totalSpend: number;
+  timeline: Record<string, number>;
+  categories: Array<{ category: string; total: number; count: number }>;
+};
+
 export const getDashboardData = cache(
   async (userId: string, filters: TransactionFilters = {}) => {
     const where = buildWhere(userId, filters);
 
+    const day = sql<string>`to_char(${transactions.postedAt} at time zone 'UTC', 'YYYY-MM-DD')`;
     const [txs, grouped] = await Promise.all([
       getDb()
         .select()
         .from(transactions)
         .where(where)
-        .orderBy(desc(transactions.postedAt))
+        .orderBy(desc(transactions.postedAt), desc(transactions.id))
         .limit(50),
       getDb()
         .select({
+          isoCurrencyCode: transactions.currency,
+          day,
           category: effective,
-          total: sql<number>`coalesce(sum(${transactions.amount}), 0)`,
-          count: sql<number>`count(*)`,
+          total: sql`sum(${transactions.amount})`.mapWith(Number),
+          count: sql`count(*)`.mapWith(Number),
         })
         .from(transactions)
-        .where(where)
-        .groupBy(effective),
+        .where(and(where, eq(transactions.status, "posted"), eq(transactions.pending, false)))
+        .groupBy(transactions.currency, sql`grouping sets ((), (${day}), (${effective}))`)
+        .orderBy(transactions.currency, day, effective),
     ]);
 
-    const timeline = txs.reduce<Record<string, number>>((acc, tx) => {
-      const key = tx.postedAt.toISOString().slice(0, 10);
-      acc[key] = (acc[key] ?? 0) + Number(tx.amount);
-      return acc;
-    }, {});
+    // GROUPING SETS returns null for each dimension omitted from a subtotal.
+    const currencies: CurrencySummary[] = [];
+    let summary: CurrencySummary | undefined;
+    for (const { isoCurrencyCode, day, category, total, count } of grouped) {
+      if (summary?.isoCurrencyCode !== isoCurrencyCode) {
+        summary = { isoCurrencyCode, totalSpend: 0, timeline: {}, categories: [] };
+        currencies.push(summary);
+      }
+      if (day !== null) summary.timeline[day] = total;
+      else if (category !== null) summary.categories.push({ category, total, count });
+      else summary.totalSpend = total;
+    }
 
     return {
-      recent: txs.slice(0, 10).map((tx) => ({
+      currencies,
+      recent: txs.map((tx) => ({
         ...tx,
         amount: Number(tx.amount),
         postedAt: tx.postedAt.toISOString(),
       })),
-      categories: grouped.map((g) => ({
-        category: g.category ?? "Uncategorized",
-        total: Number(g.total ?? 0),
-        count: Number(g.count ?? 0),
-      })),
-      totalSpend: txs.reduce((acc, tx) => acc + Number(tx.amount), 0),
-      timeline,
     };
   },
 );

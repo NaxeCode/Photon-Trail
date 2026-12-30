@@ -43,7 +43,7 @@ export async function POST(request: Request) {
         institutionName: body?.institutionName,
         accessTokenEncrypted: encryptedToken,
         status: "active",
-        lastSyncedAt: new Date(),
+        lastSyncedAt: null,
       })
       .onConflictDoUpdate({
         target: plaidItems.id,
@@ -52,7 +52,6 @@ export async function POST(request: Request) {
           institutionId: body?.institutionId,
           institutionName: body?.institutionName,
           status: "active",
-          lastSyncedAt: new Date(),
         },
       });
 

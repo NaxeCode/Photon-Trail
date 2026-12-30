@@ -1,32 +1,28 @@
-# clearledger
+# Photon Trail
 
-Personal finance pipeline that syncs bank transactions through Plaid into PostgreSQL, reconciles receipts against posted charges, and preserves manual edits across reimports.
+Photon Trail has a dashboard for transactions synced from Plaid and a separate browser demo for matching sample receipts.
 
-Previously named `Photon-Trail`.
-
-## What it does
-
-* Connects bank accounts through Plaid Link and exchanges tokens strictly on the server, storing access tokens encrypted at rest.
-* Pulls transaction additions, edits, and removals incrementally with Plaid cursors.
-* Matches receipts to bank transactions and keeps user confirmed matches and category overrides intact when a sync retries or replays.
-* Batches uncategorized transactions for AI category suggestions with confidence scores, validating every response with Zod before writing to PostgreSQL.
-
-## Stack
-
-* **Frontend:** Next.js, React, TypeScript, Tailwind CSS, SWR
-* **Backend:** Plaid API, NextAuth, OpenAI SDK, Zod
-* **Database:** PostgreSQL (Neon) with Drizzle ORM
-* **Tests:** Vitest (including database backed sync tests via PGlite)
-
-## Running locally
+## Try the reconciliation studio
 
 ```bash
-npm install
+npm ci
 npm test
 npm run dev
 ```
 
-Copy `.env.example` to `.env.local` and supply your PostgreSQL, NextAuth, and Plaid credentials before running the full sync flow.
+Open [the studio](http://localhost:3000/demo) to apply a sample bank import, interrupt it, or replay it. The studio uses fictional transactions. It saves the ledger, category edits and match decisions in `sessionStorage` for this tab. It never reads your linked accounts or sends receipt matches to Postgres.
+
+Open [the Counterform review](http://localhost:3000/demo?review=CP-276) to start with two $54.70 charges and no saved decisions. Receipt `CP-276` identifies the October 27 proof run, even though the October 28 charge ranks first. Opening this link leaves your saved sample alone until you make an edit.
+
+Run `npm run demo:export` to write a standalone copy to `dist/demo/index.html`. The same query string opens the review there.
+
+## Connect the dashboard
+
+Copy `.env.example` to `.env.local` and configure Postgres, NextAuth, Google sign in, Plaid and the token encryption key. Set `DATABASE_URL` in your shell before running `npm run db:migrate`, then restart the development server. Without a database URL, the home page opens the demo.
+
+When you sign in and link an account, the server stores the encrypted Plaid access token in Postgres. A sync writes transactions and retains removed rows. It records the cursor and sync time only after the last page succeeds. Webhook sync requires `PLAID_WEBHOOK_SECRET`.
+
+The dashboard shows posted debits minus credits for each currency. Pending charges appear in the transaction list but do not affect totals. Manual categories persist in Postgres. When Plaid links a posted charge to a pending charge on the same item, the posted charge inherits the category unless it already has a manual edit.
 
 ## License
 

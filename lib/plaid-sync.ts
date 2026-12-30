@@ -15,6 +15,10 @@ type SyncSummary = {
   removed: number;
 };
 
+function belongsToItem(item: PlaidItemRow) {
+  return and(eq(transactions.userId, item.userId), eq(transactions.plaidItemId, item.id));
+}
+
 function mapPlaidTransaction(
   tx: TransactionsSyncResponse["added"][number] | TransactionsSyncResponse["modified"][number],
   item: PlaidItemRow,
@@ -38,6 +42,12 @@ function mapPlaidTransaction(
     description: tx.original_description ?? tx.name,
     status: tx.pending ? "pending" : "posted",
     category,
+    // Removal changes status but retains the pending flag and the user's edit.
+    manualCategory: !tx.pending && tx.pending_transaction_id
+      ? sql`(select ${transactions.manualCategory} from ${transactions}
+             where ${belongsToItem(item)} and ${transactions.pending}
+             and ${transactions.plaidId} = ${tx.pending_transaction_id})`
+      : null,
     postedAt,
     pending: Boolean(tx.pending),
     updatedAt: new Date(),
@@ -57,6 +67,7 @@ async function upsertTransactions(
     .values(rows)
     .onConflictDoUpdate({
       target: transactions.plaidId,
+      setWhere: belongsToItem(item),
       set: {
         amount: sql`excluded.amount`,
         currency: sql`excluded.currency`,
@@ -67,7 +78,7 @@ async function upsertTransactions(
         category: sql`excluded.category`,
         postedAt: sql`excluded."postedAt"`,
         pending: sql`excluded.pending`,
-        plaidItemId: sql`excluded."plaidItemId"`,
+        manualCategory: sql`coalesce(${transactions.manualCategory}, excluded."manualCategory")`,
         updatedAt: new Date(),
       },
     });
@@ -99,7 +110,7 @@ export async function syncPlaidItem(item: PlaidItemRow): Promise<SyncSummary> {
         if (!write.ids.length) continue;
         await getDb().update(transactions)
           .set({ status: "removed", updatedAt: new Date() })
-          .where(and(eq(transactions.plaidItemId, item.id), inArray(transactions.plaidId, write.ids)));
+          .where(and(belongsToItem(item), inArray(transactions.plaidId, write.ids)));
         removed += write.ids.length;
       } else {
         const count = await upsertTransactions(item, write.rows);

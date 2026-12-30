@@ -13,31 +13,17 @@ import {
 import { formatCurrency } from "@/lib/utils";
 
 type CategoryBreakdownProps = {
+  currency: string;
   categories: Array<{ category: string; total: number; count: number }>;
 };
 
-export function CategoryBreakdown({ categories }: CategoryBreakdownProps) {
-  const total = categories.reduce((acc, c) => acc + c.total, 0);
-
+export function CategoryBreakdown({ categories, currency }: CategoryBreakdownProps) {
   return (
     <Card className="glass">
       <CardHeader>
         <CardTitle className="text-lg">Category breakdown</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="flex h-3 w-full overflow-hidden rounded-full bg-white/10">
-          {categories.map((cat) => {
-            const width = total ? (cat.total / total) * 100 : 0;
-            return (
-              <div
-                key={cat.category}
-                style={{ width: `${width}%` }}
-                className="bg-brand-500/80"
-                title={`${cat.category}: ${formatCurrency(cat.total)}`}
-              />
-            );
-          })}
-        </div>
         <Table>
           <TableHeader>
             <TableRow>
@@ -57,7 +43,7 @@ export function CategoryBreakdown({ categories }: CategoryBreakdownProps) {
             {categories.map((cat) => (
               <TableRow key={cat.category} className="hover:bg-white/5">
                 <TableCell>{cat.category}</TableCell>
-                <TableCell className="text-right">{formatCurrency(cat.total)}</TableCell>
+                <TableCell className="text-right">{formatCurrency(cat.total, currency)}</TableCell>
                 <TableCell className="text-right text-slate-400">{cat.count}</TableCell>
               </TableRow>
             ))}

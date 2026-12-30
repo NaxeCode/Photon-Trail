@@ -7,7 +7,8 @@ const result = await build({
       import { createRoot } from "react-dom/client";
       import { ReconciliationStudio } from "./app/demo/studio";
       import "./app/demo/studio.css";
-      createRoot(document.getElementById("studio")).render(<ReconciliationStudio />);
+      const review = new URLSearchParams(location.search).get("review");
+      createRoot(document.getElementById("studio")).render(<ReconciliationStudio review={review} />);
     `,
     resolveDir: process.cwd(),
     loader: "tsx",

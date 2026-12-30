@@ -87,47 +87,49 @@ export function LedgerMatches({
             ? "The two best scores are within 8 points. Use the receipt to choose the entry."
             : "Review the date, amount and merchant before confirming a match."}
       </p>
-      {ranked.slice(0, 2).map(({ row, score, text, centsApart, daysApart }) => {
-        const claimed = Object.entries(state.decisions).some(
-          ([ref, id]) => ref !== selected && id === row.id,
-        );
-        return (
-          <div className="pt-candidate" key={row.id}>
-            <div className="pt-candidate-head">
-              <div>
-                <strong>{row.merchant}</strong>
-                <span>
-                  {row.id} · {dayLabel(row.day)} · {dollars(row.cents)}
-                </span>
+      <div className="pt-candidates">
+        {ranked.slice(0, 2).map(({ row, score, text, centsApart, daysApart }) => {
+          const claimed = Object.entries(state.decisions).some(
+            ([ref, id]) => ref !== selected && id === row.id,
+          );
+          return (
+            <div className="pt-candidate" key={row.id}>
+              <div className="pt-candidate-head">
+                <div>
+                  <strong>{row.merchant}</strong>
+                  <span>
+                    {row.id} · {dayLabel(row.day)} · {dollars(row.cents)}
+                  </span>
+                </div>
+                <b>
+                  {Math.round(score * 100)}
+                  <small>/100</small>
+                </b>
               </div>
-              <b>
-                {Math.round(score * 100)}
-                <small>/100</small>
-              </b>
+              <p>
+                {Math.round(text * 100)}% text similarity ·{" "}
+                {centsApart ? dollars(centsApart) + " apart" : "exact amount"} ·{" "}
+                {daysApart ? `${daysApart}d apart` : "same day"}
+              </p>
+              <button
+                className="pt-secondary"
+                disabled={stored === row.id || claimed}
+                onClick={() => save(row.id)}
+              >
+                {stored === row.id ? (
+                  <>
+                    <Check size={14} /> Confirmed {row.id}
+                  </>
+                ) : claimed ? (
+                  "Claimed by another line"
+                ) : (
+                  `Confirm ${row.id}`
+                )}
+              </button>
             </div>
-            <p>
-              {Math.round(text * 100)}% text similarity ·{" "}
-              {centsApart ? dollars(centsApart) + " apart" : "exact amount"} ·{" "}
-              {daysApart ? `${daysApart}d apart` : "same day"}
-            </p>
-            <button
-              className="pt-secondary"
-              disabled={stored === row.id || claimed}
-              onClick={() => save(row.id)}
-            >
-              {stored === row.id ? (
-                <>
-                  <Check size={14} /> Confirmed {row.id}
-                </>
-              ) : claimed ? (
-                "Claimed by another line"
-              ) : (
-                `Confirm ${row.id}`
-              )}
-            </button>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
       <div className="pt-match-footer">
         <button className="pt-quiet" disabled={stored === null} onClick={() => save(null)}>
           {stored === null ? "Saved as unmatched" : "Leave unmatched"}
